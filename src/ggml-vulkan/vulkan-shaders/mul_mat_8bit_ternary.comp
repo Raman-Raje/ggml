@@ -1,0 +1,76 @@
+#version 450
+// This is an 8-bit activation x 1.58-bit (Ternary) weight matrix multiplication kernel.
+// It implements the "Conditional Add/Subtract/Do-nothing" algorithm.
+// It computes C[M, N] = A[M, K] * W[K, N]
+
+// --- 2-BIT TERNARY PACKING SCHEME ---
+// We use 2 bits to store 3 states:
+// 01 (decimal 1) = +1
+// 10 (decimal 2) = -1
+// 00 (decimal 0) =  0
+// A single uint32_t stores 16 of these 2-bit weights.
+
+// Workgroup size: 16x16 = 256 threads
+layout (local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+
+layout(set = 0, binding = 0) readonly buffer BufA { int A[]; };
+layout(set = 0, binding = 1) readonly buffer BufW_T { uint W_T[]; };
+layout(set = 0, binding = 2) writeonly buffer BufC { int C[]; };
+
+// matrix dimensions
+layout(push_constant) uniform PushConstants {
+    int M; // Rows of A
+    int N; // Cols of W (Rows of W_T)
+    int K; // Cols of A (Cols of W_T)
+} pc;
+
+void main() {
+    
+    ivec2 out_coord = ivec2(gl_GlobalInvocationID.xy);
+    int out_row = out_coord.y; // C[out_row][...]
+    int out_col = out_coord.x; // C[...][out_col]
+
+    // Boundary check: stop if we are outside the output matrix
+    if (out_row >= pc.M || out_col >= pc.N) {
+        return;
+    }
+
+    // K_packed is the number of uint32_t elements in the K dimension. This shader assumes K is a multiple of 16.
+    int K_packed = pc.K / 16;
+
+    // This will accumulate the dot product
+    int dot_product = 0;
+
+    // Loop over the K dimension, 16 weights at a time
+    for (int k_pack = 0; k_pack < K_packed; k_pack++) {
+        
+        // Load one 32-bit chunk of PACKED weights. This chunk contains 16 2-bit weights.
+        uint weight_chunk = W_T[out_col * K_packed + k_pack];
+
+        // Loop 16 times, once for each packed weight in the chunk
+        for (int k_chunk = 0; k_chunk < 16; k_chunk++) {
+            
+            // Find the full index 'k'
+            int k_idx = k_pack * 16 + k_chunk;
+
+            // Load the corresponding 8-bit activation value
+            int activation_val = A[out_row * pc.K + k_idx];
+
+            // Unpack the 2-bit weight
+            uint weight_bits = (weight_chunk >> (k_chunk * 2)) & 3U;
+
+            // This is the core ternary logic:  01 == +1, 10 == -1, 00 == 0
+            // We only need to handle the +1 and -1 cases explicitly, since 00 doesn't change the sum.
+            if (weight_bits == 1U) {
+                dot_product += activation_val;
+            } else if (weight_bits == 2U) {
+                dot_product -= activation_val;
+            }
+        }
+    }
+
+    // Write the final accumulated result to the output buffer
+    int out_index = out_row * pc.N + out_col;
+    C[out_index] = dot_product;
+}
