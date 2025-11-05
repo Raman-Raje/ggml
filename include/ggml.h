@@ -490,6 +490,7 @@ extern "C" {
 
         GGML_OP_MUL_MAT,
         GGML_OP_MUL_MAT_ID,
+        GGML_OP_MUL_MAT_BITLINEAR,
         GGML_OP_OUT_PROD,
 
         GGML_OP_SCALE,

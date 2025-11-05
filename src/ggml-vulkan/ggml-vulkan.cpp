@@ -544,6 +544,7 @@ struct vk_device_struct {
 
     vk::DescriptorSetLayout dsl;
 
+    vk_matmul_pipeline pipeline_matmul_bitlinear;
     vk_matmul_pipeline pipeline_matmul_f32 {};
     vk_matmul_pipeline pipeline_matmul_f32_f16 {};
     vk_matmul_pipeline pipeline_matmul_bf16 {};
@@ -1478,7 +1479,7 @@ class vk_perf_logger {
             timings[ggml_unary_op_name(ggml_get_unary_op(node))].push_back(time);
             return;
         }
-        if (node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_MUL_MAT_ID) {
+        if (node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_MUL_MAT_ID || node->op == GGML_OP_MUL_MAT_BITLINEAR) {
             const uint64_t m     = node->src[0]->ne[1];
             const uint64_t n     = node->ne[1];
             const uint64_t k     = node->src[1]->ne[0];
@@ -3886,6 +3887,7 @@ static void ggml_vk_load_shaders(vk_device& device) {
 #undef CREATE_CONVS
     }
 
+    ggml_vk_create_pipeline(device, device->pipeline_matmul_bitlinear, "matmul_bitlinear", matmul_bitlinear_len, matmul_bitlinear_data, "main", 3, sizeof(vk_op_conv2d_dw_push_constants), {512, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_conv2d_dw_whcn_f32, "conv2d_dw_whcn_f32", conv2d_dw_whcn_f32_len, conv2d_dw_whcn_f32_data, "main", 3, sizeof(vk_op_conv2d_dw_push_constants), {512, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_conv2d_dw_cwhn_f32, "conv2d_dw_cwhn_f32", conv2d_dw_cwhn_f32_len, conv2d_dw_cwhn_f32_data, "main", 3, sizeof(vk_op_conv2d_dw_push_constants), {512, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_conv2d_dw_whcn_f16_f32, "conv2d_dw_whcn_f16_f32", conv2d_dw_whcn_f16_f32_len, conv2d_dw_whcn_f16_f32_data, "main", 3, sizeof(vk_op_conv2d_dw_push_constants), {512, 1, 1}, {}, 1);
@@ -6973,6 +6975,23 @@ static void ggml_vk_mul_mat(ggml_backend_vk_context * ctx, vk_context& subctx, g
     } else {
         ggml_vk_mul_mat_q_f16(ctx, subctx, src0, src1, dst, false, dryrun);
     }
+}
+
+static void ggml_vk_mul_mat_bitlinear(ggml_backend_vk_context *ctx,
+                                      vk_context &subctx, ggml_tensor *src0,
+                                      ggml_tensor *src1, ggml_tensor *dst,
+                                      bool dryrun = false) {
+
+    std::cout<<"Call to ggml_vk_mul_mat_bitlinear"<<std::endl;
+
+    // We are going with seperate op, since mul_mat ops has restrication/focused on fp16/fp32. We wish to work on int8
+
+    // TODO: Work in progress
+    // Step 1: get the pipeline for bitlinear op
+    // Step 2: have vk_subbuffer as src0 and src1 has same memory location with different offset.
+    
+    // step 3: Set the buffers and descriptors
+    // step 4: dispatch the compute pipeline.
 }
 
 static void ggml_vk_mul_mat_id_q_f16(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst, bool dryrun = false) {
@@ -11351,6 +11370,7 @@ static bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgr
     case GGML_OP_ROPE_BACK:
     case GGML_OP_MUL_MAT:
     case GGML_OP_MUL_MAT_ID:
+    case GGML_OP_MUL_MAT_BITLINEAR:
     case GGML_OP_ARGSORT:
     case GGML_OP_SUM:
     case GGML_OP_SUM_ROWS:
@@ -11796,6 +11816,10 @@ static bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgr
         ggml_vk_mul_mat(ctx, compute_ctx, src0, src1, node, dryrun);
 
         break;
+    case GGML_OP_MUL_MAT_BITLINEAR:
+        ggml_vk_mul_mat_bitlinear(ctx, compute_ctx, src0, src1, node, dryrun);
+
+        break;        
     case GGML_OP_MUL_MAT_ID:
         ggml_vk_mul_mat_id(ctx, compute_ctx, src0, src1, src2, node, dryrun);
 
@@ -11980,6 +12004,7 @@ static bool ggml_vk_compute_forward(ggml_backend_vk_context * ctx, ggml_cgraph *
         break;
     case GGML_OP_MUL_MAT:
     case GGML_OP_MUL_MAT_ID:
+    case GGML_OP_MUL_MAT_BITLINEAR:
     case GGML_OP_FLASH_ATTN_EXT:
         buf = tensor->buffer;
 
@@ -12691,7 +12716,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
             }
         }
         ggml_vk_build_graph(ctx, cgraph, i, nullptr, 0, true, false, false, false);
-        if (cgraph->nodes[i]->op == GGML_OP_MUL_MAT || cgraph->nodes[i]->op == GGML_OP_MUL_MAT_ID) {
+        if (cgraph->nodes[i]->op == GGML_OP_MUL_MAT || cgraph->nodes[i]->op == GGML_OP_MUL_MAT_ID || cgraph->nodes[i]->op == GGML_OP_MUL_MAT_BITLINEAR) {
             total_mat_mul_bytes += ggml_nbytes(cgraph->nodes[i]->src[0]);
         } else if (cgraph->nodes[i]->op == GGML_OP_CONV_2D || cgraph->nodes[i]->op == GGML_OP_CONV_TRANSPOSE_2D) {
             // Return CRSxNPQxsizeof(*) to account as many bytes as mul_mat has in im2col->mul_mat mode.
@@ -12775,7 +12800,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
             submit_node_idx = i;
         }
 
-        if (cgraph->nodes[i]->op == GGML_OP_MUL_MAT || cgraph->nodes[i]->op == GGML_OP_MUL_MAT_ID) {
+        if (cgraph->nodes[i]->op == GGML_OP_MUL_MAT || cgraph->nodes[i]->op == GGML_OP_MUL_MAT_ID || cgraph->nodes[i]->op == GGML_OP_MUL_MAT_BITLINEAR) {
             mul_mat_bytes += ggml_nbytes(cgraph->nodes[i]->src[0]);
         }
 
@@ -13315,6 +13340,7 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
             }
         case GGML_OP_MUL_MAT:
         case GGML_OP_MUL_MAT_ID:
+        case GGML_OP_MUL_MAT_BITLINEAR:
             {
                 ggml_type src0_type = op->src[0]->type;
                 ggml_backend_vk_device_context * ctx = (ggml_backend_vk_device_context *)dev->context;
@@ -13355,7 +13381,7 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
                 }
                 struct ggml_tensor * a;
                 struct ggml_tensor * b;
-                if (op->op == GGML_OP_MUL_MAT) {
+                if (op->op == GGML_OP_MUL_MAT || op->op == GGML_OP_MUL_MAT_BITLINEAR) {
                     a = op->src[0];
                     b = op->src[1];
                 } else {
